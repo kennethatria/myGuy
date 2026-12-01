@@ -182,6 +182,110 @@ class AttackTest(TempState):
         self.assertIn("check ok", out.getvalue())
 
 
+class ReportTest(TempState):
+    """GitHub reports of ended attacks: what it was, whether it got
+    through, what stopped it, and no personal data."""
+    IP = "203.0.113.7"
+
+    def access(self, ts, status, uri="/api/v1/tasks", method="GET", ip=IP):
+        self.src.add("nginx_access", ts, json.dumps(
+            {"remote_addr": ip, "method": method, "uri": uri, "status": status}, separators=(",", ":")))
+
+    def attack(self, status=404, path="/api/v1/tasks?q=1", agent="sqlmap/1.7"):
+        """8 flagged requests, unbanned for 9 minutes: it needs a look."""
+        for i in range(8):
+            ts = NOW - 9 * MIN + i * MIN // 2
+            self.src.add("modsecurity", ts, waf_entry(self.IP, path=path, status=status, agent=agent))
+            self.access(ts, status)
+
+    def episode(self, banned_at=None, refused=0, quiet=lambda: None):
+        if banned_at:
+            self.src.add("fail2ban", banned_at, f"NOTICE  [nginx-modsecurity] Ban {self.IP}")
+            for i in range(refused):
+                self.access(banned_at + MIN + i, 444)
+        state, filed = {}, []
+        ms.check(self.src, self.settings, state, NOW, self.send, file_report=filed.append)
+        self.assertEqual(filed, [], "no report while it goes on")
+        quiet()
+        ms.check(self.src, self.settings, state, NOW + 45 * MIN, self.send, file_report=filed.append)
+        self.assertEqual((len(filed), state["reports"]), (1, []))
+        return filed[0]
+
+    def no_personal_data(self, report):
+        text = report["title"] + report["body"]
+        for secret in (self.IP, "sqlmap/1.7", "victim@example.com", "q=1"):
+            self.assertNotIn(secret, text)
+
+    def test_banned_attack(self):
+        self.settings["country"] = lambda ip: "NL"
+        self.attack()
+        r = self.episode(banned_at=NOW + 2 * MIN, refused=3)
+        self.assertIn("SQL injection", r["title"])
+        self.assertIn("(stopped, banned)", r["title"])
+        self.assertIn("trying to make the database run the attacker's query", r["body"])
+        self.assertIn("**No.**", r["body"])
+        self.assertIn("**Banned** by fail2ban (nginx-modsecurity)", r["body"])
+        self.assertIn("refused 3 request(s) from it (444)", r["body"])
+        self.assertIn("**From:** NL", r["body"])
+        self.assertIn("**Tool:** sqlmap", r["body"])
+        self.assertIn("`GET /api/v1/tasks` ×8", r["body"])
+        self.assertEqual((r["labels"], r["open"]), (["security-report"], False))
+        self.no_personal_data(r)
+
+    def test_attack_that_got_through_stays_open(self):
+        self.attack(status=200)
+        r = self.episode()
+        self.assertIn("possibly got through", r["title"])
+        self.assertIn("**Possibly.** 8 serious request(s)", r["body"])
+        self.assertIn("Not banned or throttled", r["body"])
+        self.assertEqual((r["labels"], r["open"]), (["security-report", "possibly-successful"], True))
+
+    def test_throttled_sign_in_abuse(self):
+        self.src.vectors.append(("/api/v1/auth/", [({"remote_addr": self.IP}, 30)]))
+        for i in range(30):
+            self.access(NOW - 5 * MIN + i, 429 if i >= 10 else 200, uri="/api/v1/auth/request-code", method="POST")
+        r = self.episode(quiet=self.src.vectors.clear)
+        self.assertIn("sign-in abuse", r["title"])
+        self.assertIn("(stopped, throttled)", r["title"])
+        self.assertIn("**Throttled**: 20 request(s)", r["body"])
+        self.assertIn("30 sign-in calls", r["body"])
+        self.no_personal_data(r)
+
+    def test_attacker_text_is_scrubbed(self):
+        self.attack(path=f"/u/victim%40example.com/{self.IP}/`x`/" + "a" * 30)
+        r = self.episode(banned_at=NOW + 2 * MIN)
+        self.assertIn("`GET /u/<email>/<ip>/x/<token>` ×8", r["body"])
+        self.no_personal_data(r)
+
+    def test_scrub(self):
+        self.assertEqual(ms.scrub("/a%0Ab%09c"), "/abc", "no line breaks or tabs")
+        self.assertEqual(ms.scrub("/x/2001:db8::1/y"), "/x/<ip>/y")
+        self.assertEqual(len(ms.scrub("/" + "ab/" * 60)), 81)
+
+    def test_filing(self):
+        filed = []
+        state = {"reports": [{"at": NOW, "title": "t", "body": "b", "labels": [], "open": False}]}
+        ms.github_reports(state, NOW, filed.append, self.send)
+        self.assertEqual((len(filed), state["reports"]), (1, []))
+
+    def test_refused_report_is_retried_then_dropped_with_a_message(self):
+        def refuse(report):
+            raise OSError("HTTP Error 401: Unauthorized")
+        state = {"reports": [{"at": NOW, "title": "t", "body": "b", "labels": [], "open": False}]}
+        ms.github_reports(state, NOW + HOUR, refuse, self.send)
+        self.assertEqual((len(state["reports"]), self.sent), (1, []))
+        ms.github_reports(state, NOW + 3 * DAY, refuse, self.send)
+        self.assertEqual(state["reports"], [])
+        self.assertIn("GitHub refused 1 attack report(s)", self.sent[0])
+        self.assertIn("HTTP Error 401", self.sent[0])
+
+    def test_not_configured(self):
+        self.assertIsNone(ms.github({"github_repo": "", "github_token": ""}, False))
+        state = {"reports": [{"at": NOW}]}
+        ms.github_reports(state, NOW, None, self.send)
+        self.assertEqual(state["reports"], [])
+
+
 class SshTest(TempState):
     def login(self, ts, user, ip, host="app"):
         self.src.add("ssh", ts, f"Accepted publickey for {user} from {ip} port 50000 ssh2: ED25519 SHA256:abc", host=host)

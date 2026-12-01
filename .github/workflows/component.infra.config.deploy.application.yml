@@ -209,6 +209,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_ADMIN_USER_ID: ${{ secrets.TELEGRAM_ADMIN_USER_ID }}
+          SECURITY_REPORTS_TOKEN: ${{ secrets.SECURITY_REPORTS_TOKEN }}
+          SECURITY_REPORTS_REPO: ${{ vars.SECURITY_REPORTS_REPO }}
           DOMAIN: ${{ vars.DOMAIN }}
         run: |
           ansible-playbook \
@@ -219,6 +221,8 @@ jobs:
                   --arg telegram_bot_token "$TELEGRAM_BOT_TOKEN" \
                   --arg telegram_chat_id "$TELEGRAM_CHAT_ID" \
                   --arg telegram_admin_user_id "$TELEGRAM_ADMIN_USER_ID" \
+                  --arg security_reports_token "$SECURITY_REPORTS_TOKEN" \
+                  --arg security_reports_repo "$SECURITY_REPORTS_REPO" \
                   --arg domain "$DOMAIN" \
                   '$ARGS.named')"
 
