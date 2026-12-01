@@ -12,6 +12,12 @@ services:
   api:
     image: docker.io/katria47/myguy-api:${IMAGE_TAG:-latest}
     restart: always
+    # Unprivileged user (Dockerfile), no capabilities (ports are above 1024)
+    # and no gaining privileges through setuid binaries.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:8080:8080"
       # Account / marketplace counts for Prometheus (monitoring server only)
@@ -43,6 +49,12 @@ services:
   store-service:
     image: docker.io/katria47/myguy-store-service:${IMAGE_TAG:-latest}
     restart: always
+    # Unprivileged user (Dockerfile), no capabilities (ports are above 1024)
+    # and no gaining privileges through setuid binaries.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:8081:8081"
       # Account / marketplace counts for Prometheus (monitoring server only)
@@ -74,6 +86,12 @@ services:
   chat-websocket-service:
     image: docker.io/katria47/myguy-chat-websocket-service:${IMAGE_TAG:-latest}
     restart: always
+    # Unprivileged user (Dockerfile), no capabilities (ports are above 1024)
+    # and no gaining privileges through setuid binaries.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:8082:8082"
     environment:
@@ -112,6 +130,12 @@ services:
   proximity-service:
     image: docker.io/katria47/myguy-proximity-service:${IMAGE_TAG:-latest}
     restart: always
+    # Unprivileged user (Dockerfile), no capabilities (ports are above 1024)
+    # and no gaining privileges through setuid binaries.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       - PORT=8083
       - GIN_MODE=release
