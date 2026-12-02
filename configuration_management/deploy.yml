@@ -164,6 +164,24 @@
       environment:
         XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
 
+    # store-service runs as uid 10001 (not root) and writes photos to the
+    # store-uploads volume, whose older files root created.  Hand the volume
+    # to 10001, using the store image just verified; changes only on the
+    # first deploy after the switch (or a new volume).
+    - name: Give the uploads volume to store-service's user
+      when: "'store-service' in services_to_deploy"
+      ansible.builtin.command:
+        cmd: >-
+          podman run --rm --network none --user 0 --entrypoint sh
+          -v {{ app_dir | basename }}_store-uploads:/uploads
+          {{ registry }}/myguy-store-service:{{ image_tag }}
+          -c 'if find /uploads ! -user 10001 -o ! -group 10001 | grep -q .;
+          then chown -R 10001:10001 /uploads && echo changed; fi'
+      register: uploads_owner
+      changed_when: "'changed' in uploads_owner.stdout"
+      environment:
+        XDG_RUNTIME_DIR: "{{ xdg_runtime_dir }}"
+
     - name: Start application stack
       when: deploy_all
       ansible.builtin.command:

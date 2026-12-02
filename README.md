@@ -392,7 +392,7 @@ The nginx jails read log files, so they set `backend = auto`; the default `syste
 
 ### Container Security — Rootless Podman
 
-Application containers run under the `myguy` user with no root involvement. If a container is compromised and an attacker escapes the container boundary, they land as the unprivileged `myguy` user — not root. `loginctl enable-linger` starts myguy's systemd at boot, and `podman-restart.service` (enabled by `deploy.yml`) starts every `restart: always` container, without root.
+Application containers run under the `myguy` user with no root involvement. If a container is compromised and an attacker escapes the container boundary, they land as the unprivileged `myguy` user — not root. Inside the containers the apps are not root either: the Go services run as `app` (uid 10001), chat as `node` (uid 1000), with their code owned by root so the app can't rewrite it, every capability dropped and `no-new-privileges` set (`docker-compose.yml`). store-service writes only its uploads volume, which `deploy.yml` hands to uid 10001. `loginctl enable-linger` starts myguy's systemd at boot, and `podman-restart.service` (enabled by `deploy.yml`) starts every `restart: always` container, without root.
 
 ### Supply Chain — Cosign
 
