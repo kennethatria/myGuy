@@ -580,10 +580,12 @@ def attack_messages(src, settings_, state, now):
 
 
 # --- GitHub reports ---------------------------------------------------------
-# Each attack that needed a look becomes a GitHub issue once it has ended:
-# what kind of attack, whether it got through, and what stopped it.  No
-# personal data: no IP, email, user agent or query string, only the
-# country.  Paths are attacker text, so they are scrubbed and put in code.
+# Each attack that needed a look becomes a closed GitHub issue once it has
+# ended: what kind of attack and what stopped it.  The repository is public,
+# so a report never says whether an attack got through (that stays in
+# Telegram and the summaries), and holds no personal data: no IP, email,
+# user agent or query string, only the country.  Paths are attacker text,
+# so they are scrubbed and put in code.
 
 KIND_TEXT = {
     "scanner": "an automated security scanner probing the site",
@@ -629,8 +631,7 @@ def episode_report(src, settings_, ip, known, ban, now):
     if "sign-in abuse" in known["reasons"]:
         kinds["sign-in abuse"] += 1
     serious = [d for d in waf if d["serious"]]
-    through = [d for d in serious if d["status"] and d["status"] < 400]
-    paths = Counter(f"{d['method']} {scrub(d['path'])}" for d in waf)
+    paths =Counter(f"{d['method']} {scrub(d['path'])}" for d in waf)
     agents = {d["agent"].lower() for d in waf}
     tools = sorted({t for t in TOOLS for a in agents if t in a})
 
@@ -654,12 +655,6 @@ def episode_report(src, settings_, ip, known, ban, now):
     before = (ban["bans"] - len(bans)) if ban else 0
 
     names = [k for k, _ in kinds.most_common()]
-    if through:
-        verdict, outcome = "possibly got through", (
-            f"**Possibly.** {len(through)} serious request(s) got an answer without an error. The WAF only "
-            "logs (it doesn't block), so check what these requests returned.")
-    else:
-        verdict, outcome = "stopped", "**No.** No serious request got a normal answer."
     defences = []
     if bans:
         jails = ", ".join(sorted({e["jail"] for e in bans}))
@@ -676,7 +671,7 @@ def episode_report(src, settings_, ip, known, ban, now):
         defences.append("Not banned or throttled: it stopped on its own")
     short = ", ".join(x for x in ("banned" if bans else "", "throttled" if throttled else "") if x)
     title = (f"Attack {local(start, '%d %b %H:%M')}: {', '.join(names[:3]) or 'unknown'}"
-             f" ({verdict}{', ' + short if short else ''})")
+             + (f" ({short})" if short else ""))
 
     country = settings_.get("country", no_country)(ip)
     minutes = max(1, round((end - start) / MIN))
@@ -698,17 +693,13 @@ def episode_report(src, settings_, ip, known, ban, now):
     if paths:
         body += ["", "Most targeted:"]
         body += [f"- `{p}` ×{n}" for p, n in paths.most_common(5)]
-    body += ["", "### Did it get through?", outcome, "", "### What stopped it"]
+    body += ["", "### What stopped it"]
     body += [f"- {d}" for d in defences]
-    body += ["", "### Why it needed a look",
-             "; ".join(REASON_TEXT[r] for r in known["reasons"]).replace("⚠️ ", "") + "."]
-    labels = ["security-report"] + (["possibly-successful"] if through else [])
-    return {"title": title, "body": "\n".join(body), "labels": labels, "open": bool(through)}
+    return {"title": title, "body": "\n".join(body), "labels": ["security-report"]}
 
 
 def github(settings_, dry_run):
-    """Files one report as an issue; returns its URL.  Reports that got
-    through stay open to review, the others are filed closed."""
+    """Files one report as a closed issue; returns its URL."""
     repo, token = settings_.get("github_repo", ""), settings_.get("github_token", "")
 
     def call(method, url, data):
@@ -725,11 +716,10 @@ def github(settings_, dry_run):
             return "dry-run"
         issue = call("POST", f"https://api.github.com/repos/{repo}/issues",
                      {"title": report["title"], "body": report["body"], "labels": report["labels"]})
-        if not report["open"]:
-            try:
-                call("PATCH", issue["url"], {"state": "closed", "state_reason": "completed"})
-            except Exception as e:  # noqa: BLE001 - filed; left open is fine
-                print(f"github report: filed but not closed: {e}", flush=True)
+        try:
+            call("PATCH", issue["url"], {"state": "closed", "state_reason": "completed"})
+        except Exception as e:  # noqa: BLE001 - filed; left open is fine
+            print(f"github report: filed but not closed: {e}", flush=True)
         return issue["html_url"]
     return file if (dry_run or (repo and token)) else None
 
