@@ -14,7 +14,7 @@ const db = require('../src/config/database');
 
 // Create test app
 const app = express();
-app.use(express.json());
+app.use(require('../src/utils/jsonBody'));
 
 // Mock authentication middleware
 const mockAuth = (req, res, next) => {

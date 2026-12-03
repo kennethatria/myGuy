@@ -15,7 +15,7 @@ describe('POST /internal/task-message', () => {
   beforeAll(() => {
     process.env.INTERNAL_API_KEY = INTERNAL_API_KEY;
     app = express();
-    app.use(express.json());
+    app.use(require('../src/utils/jsonBody'));
     // io.to(a).to(b).emit(...) — record the rooms targeted
     emit = jest.fn();
     const chain = { to: jest.fn(room => { rooms.push(room); return chain; }), emit };
@@ -39,6 +39,11 @@ describe('POST /internal/task-message', () => {
 
   it('requires all fields', async () => {
     const res = await post({ task_id: 1, sender_id: 2, content: '  ' });
+    expect(res.status).toBe(400);
+  });
+
+  it('answers 400, not 500, to a request with no body', async () => {
+    const res = await request(app).post('/internal/task-message').set('X-Internal-API-Key', INTERNAL_API_KEY);
     expect(res.status).toBe(400);
   });
 
@@ -112,7 +117,7 @@ describe('POST /internal/store-message', () => {
   beforeAll(() => {
     process.env.INTERNAL_API_KEY = INTERNAL_API_KEY;
     app = express();
-    app.use(express.json());
+    app.use(require('../src/utils/jsonBody'));
     emit = jest.fn();
     const chain = { to: jest.fn(room => { rooms.push(room); return chain; }), emit };
     app.set('io', chain);

@@ -7,6 +7,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 
 const logger = require('./utils/logger');
+const jsonBody = require('./utils/jsonBody');
 const { authenticateSocket, authenticateHTTP } = require('./middleware/auth');
 const { apiRateLimit } = require('./middleware/rateLimit');
 const SocketHandlers = require('./handlers/socketHandlers');
@@ -24,7 +25,7 @@ const httpServer = createServer(app);
 // Middleware
 app.use(helmet());
 app.use(cors());
-app.use(express.json());
+app.use(jsonBody);
 app.use('/api/v1', apiRateLimit);
 
 // Initialize Socket.IO
