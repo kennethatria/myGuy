@@ -2,14 +2,18 @@ name: 'Deploy infrastructure'
 
 on:
   # schedule:
-  #   - cron: '0 19 * * *'  # 9pm Amsterdam (CEST, UTC+2)
+  #   - cron: '0 19 * * *'  # 9pm Amsterdam (CEST, UTC+2): destroys nightly
   workflow_call:
     inputs:
       action:
         type: string
-        description: 'Terraform action to perform (plan or apply)'
+        description: 'Terraform action to perform (plan, apply or destroy)'
         required: true
-        default: 'plan'
+      confirm:
+        type: string
+        description: 'For destroy: type "destroy dev"'
+        required: false
+        default: ''
   workflow_dispatch:
     inputs:
       action:
@@ -19,11 +23,19 @@ on:
         options:
           - plan
           - apply
+          - destroy
+      confirm:
+        type: string
+        description: 'For destroy only: type "destroy dev". Deletes both servers, the NodeBalancer and all data.'
+        required: false
+        default: ''
 
 env:
   TF_VERSION: '1.14.6'
   ENVIRONMENT: 'dev'
   TF_API_TOKEN: ${{ secrets.TF_API_TOKEN }}
+  # A scheduled run (if re-enabled) destroys; otherwise the chosen action
+  ACTION: ${{ github.event_name == 'schedule' && 'destroy' || inputs.action }}
 
 
 # Read-only by default; jobs that need more ask for it.
@@ -35,7 +47,11 @@ jobs:
     name: 'Deploy to Development Environment'
     runs-on: ubuntu-latest
     environment: dev
-    
+    # The same lock as the application deploy: never tear down mid-deploy
+    concurrency:
+      group: deploy-dev
+      cancel-in-progress: false
+
     defaults:
       run:
         working-directory: infra
@@ -43,6 +59,18 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v7
+
+    # Destroy deletes the servers (PostgreSQL, uploads) and the NodeBalancer
+    # (its IP, which DNS points at): it needs the typed confirmation.
+    - name: Confirm destroy
+      if: env.ACTION == 'destroy' && github.event_name != 'schedule'
+      env:
+        CONFIRM: ${{ inputs.confirm }}
+      run: |
+        if [ "$CONFIRM" != "destroy dev" ]; then
+          echo "::error::Destroy not confirmed: type \"destroy dev\" in the confirm field."
+          exit 1
+        fi
 
     - uses: hashicorp/setup-terraform@v4
       with:
@@ -56,8 +84,10 @@ jobs:
 
     - run: terraform init
 
+    # Shows what destroy would delete before it does
     - id: plan
-      run: terraform plan
+      run: terraform plan ${{ env.ACTION == 'destroy' && '-destroy' || '' }}
 
     - id: apply
-      run: terraform ${{ github.event_name == 'schedule' && 'destroy' || inputs.action }} -auto-approve
+      if: env.ACTION == 'apply' || env.ACTION == 'destroy'
+      run: terraform ${{ env.ACTION }} -auto-approve
