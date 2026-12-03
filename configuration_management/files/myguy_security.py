@@ -7,8 +7,10 @@ Runs on the monitoring server (installed by monitoring.yml as
   myguy-security check            every 5 minutes: attacks that need a
                                   decision, unexpected SSH logins and bans
                                   that may have hit a real user go to
-                                  Telegram; logs "check ok" (the heartbeat
-                                  Grafana watches)
+                                  Telegram; each such attack, once ended,
+                                  is filed as a GitHub issue without
+                                  personal data; logs "check ok" (the
+                                  heartbeat Grafana watches)
   myguy-security summary          08:00 Amsterdam time: the daily summary,
                                   plus the weekly one on Saturdays
   myguy-security daily|weekly     one of them, now
@@ -98,6 +100,10 @@ def settings():
         "telegram_chat": values.get("TELEGRAM_CHAT_ID", ""),
         # Your private chat with the bot (a private chat's id is your user id)
         "telegram_admin": values.get("TELEGRAM_ADMIN_USER_ID", ""),
+        # Where attack reports are filed as issues (owner/name), and a
+        # fine-grained token that may write that repository's issues
+        "github_repo": values.get("SECURITY_REPORTS_REPO", ""),
+        "github_token": values.get("SECURITY_REPORTS_TOKEN", ""),
     }
 
 
@@ -524,7 +530,8 @@ def attack_messages(src, settings_, state, now):
             continue
         new = [r for r in reasons if r not in (known or {}).get("reasons", [])]
         if not known:
-            known = alerts[ip] = {"first": a["first"] or now, "last": a["last"] or now,
+            # Sign-in calls are counted over the window, without times
+            known = alerts[ip] = {"first": a["first"] or now - WINDOW, "last": a["last"] or now,
                                   "reasons": [], "alerted": now}
         known["reasons"] = sorted(set(known["reasons"]) | set(reasons))
         if new:
@@ -557,6 +564,11 @@ def attack_messages(src, settings_, state, now):
             hits = len([d for d in waf_entries(src, known["first"], now, ip) if d["flagged"]])
         except Exception:  # noqa: BLE001
             hits = None
+        try:
+            state.setdefault("reports", []).append(
+                {"at": now, **episode_report(src, settings_, ip, known, ban, now)})
+        except Exception as e:  # noqa: BLE001 - the Telegram line still goes out
+            print(f"github report: couldn't build one: {e}", flush=True)
         banned = (f"banned ({esc(', '.join(sorted(ban['jails'])))})" if ban and ban["jails"]
                   else "not banned")
         ended.append(f"{place(settings_, ip)} · {local(known['first'])}–{local(known['last'])} · "
@@ -565,6 +577,177 @@ def attack_messages(src, settings_, state, now):
     if ended:
         messages.append("✅ <b>Attack ended</b>\n" + "\n".join(ended))
     return messages
+
+
+# --- GitHub reports ---------------------------------------------------------
+# Each attack that needed a look becomes a closed GitHub issue once it has
+# ended: what kind of attack and what stopped it.  The repository is public,
+# so a report never says whether an attack got through (that stays in
+# Telegram and the summaries), and holds no personal data: no IP, email,
+# user agent or query string, only the country.  Paths are attacker text,
+# so they are scrubbed and put in code.
+
+KIND_TEXT = {
+    "scanner": "an automated security scanner probing the site",
+    "protocol": "malformed or unusual HTTP requests",
+    "protocol attack": "HTTP smuggling or header injection",
+    "file access": "trying to read files such as .env or /etc/passwd",
+    "remote file inclusion": "trying to make the server load a remote file",
+    "code execution": "trying to run shell commands on the server",
+    "PHP injection": "trying to run PHP code",
+    "code injection": "trying to run code (Node.js or other)",
+    "XSS": "cross-site scripting: script in input, to run in other people's browsers",
+    "SQL injection": "trying to make the database run the attacker's query",
+    "session fixation": "trying to plant a session id",
+    "Java/Log4Shell": "Java exploits such as Log4Shell",
+    "other": "requests the WAF scored as suspicious",
+    "sign-in abuse": "far more sign-in calls than a person makes: code guessing or email bombing",
+}
+# Tools named in user agents, the only part of one a report keeps
+TOOLS = ("sqlmap", "nikto", "nuclei", "wpscan", "gobuster", "dirbuster", "ffuf", "zgrab",
+         "masscan", "nmap", "acunetix", "burp", "python-requests", "go-http-client", "curl")
+EMAIL_TEXT = re.compile(r"[^\s/@]+@[^\s/@]+\.[a-z]{2,}", re.I)
+IP_TEXT = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}\b", re.I)
+TOKEN_TEXT = re.compile(r"[A-Za-z0-9_\-.=]{24,}")
+REPORT_DAYS = 2      # a report GitHub keeps refusing is dropped (and you're told) after this
+
+
+def scrub(path):
+    """An attacker's path, safe to publish: decoded, personal data and
+    tokens replaced, no backticks or line breaks, short."""
+    text = urllib.parse.unquote(path)
+    text = EMAIL_TEXT.sub("<email>", text)
+    text = IP_TEXT.sub("<ip>", text)
+    text = TOKEN_TEXT.sub("<token>", text)
+    text = re.sub(r"[`\x00-\x1f\x7f]", "", text)
+    return text[:80] + ("…" if len(text) > 80 else "")
+
+
+def episode_report(src, settings_, ip, known, ban, now):
+    """The GitHub issue for one attack that ended: {title, body, labels}."""
+    start, end = known["first"], known["last"]
+    waf = [d for d in waf_entries(src, start, now, ip) if d["flagged"]]
+    kinds = Counter(k for d in waf for k in d["kinds"])
+    if "sign-in abuse" in known["reasons"]:
+        kinds["sign-in abuse"] += 1
+    serious = [d for d in waf if d["serious"]]
+    paths =Counter(f"{d['method']} {scrub(d['path'])}" for d in waf)
+    agents = {d["agent"].lower() for d in waf}
+    tools = sorted({t for t in TOOLS for a in agents if t in a})
+
+    # Every request it made, from nginx: how each was answered
+    statuses, sign_in = Counter(), 0
+    for _, _, line in src.lines('{job="nginx_access"} |= "\\"remote_addr\\":\\"%s\\""' % ip, start, now):
+        try:
+            req = json.loads(line)
+        except ValueError:
+            continue
+        status = int(req.get("status") or 0)
+        statuses[status] += 1
+        if req.get("method") == "POST" and str(req.get("uri", "")).startswith("/api/v1/auth/"):
+            sign_in += 1
+    bans = [e for e in (parse_fail2ban(ts, l) for ts, _, l in
+            src.lines('{job="fail2ban"} |= "Ban %s"' % ip, start - WINDOW, now)) if e]
+    bans = [e for e in bans if e["ip"] == ip and e["action"] == "Ban"]
+    refused = statuses[444]
+    throttled = statuses[429]
+    rejected = sum(n for s, n in statuses.items() if 400 <= s < 500 and s not in (429, 444))
+    before = (ban["bans"] - len(bans)) if ban else 0
+
+    names = [k for k, _ in kinds.most_common()]
+    defences = []
+    if bans:
+        jails = ", ".join(sorted({e["jail"] for e in bans}))
+        defences.append(f"**Banned** by fail2ban ({jails}) at {local(bans[0]['ts'], '%H:%M')}; "
+                        f"nginx then refused {refused} request(s) from it (444)")
+    if throttled:
+        defences.append(f"**Throttled**: {throttled} request(s) refused for going too fast (429)")
+    if rejected:
+        defences.append(f"**Refused by the app or nginx**: {rejected} request(s) answered 4xx "
+                        "(not found, not allowed, invalid)")
+    if waf:
+        defences.append(f"**WAF** flagged {len(waf)} request(s) (detection only: it logs, the measures above block)")
+    if not bans and not throttled:
+        defences.append("Not banned or throttled: it stopped on its own")
+    short = ", ".join(x for x in ("banned" if bans else "", "throttled" if throttled else "") if x)
+    title = (f"Attack {local(start, '%d %b %H:%M')}: {', '.join(names[:3]) or 'unknown'}"
+             + (f" ({short})" if short else ""))
+
+    country = settings_.get("country", no_country)(ip)
+    minutes = max(1, round((end - start) / MIN))
+    body = [
+        "Filed by the security checks (`myguy-security`) when the attack ended. "
+        "No personal data: no IP address, email or user agent.",
+        "",
+        "### What happened",
+        f"- **When:** {local(start, '%a %d %b %Y %H:%M')}–{local(end, '%H:%M')} Amsterdam ({minutes} min)",
+        f"- **From:** {country or 'unknown country'}"
+        + (f", banned {before}× in the 8 days before" if before > 0 else ", not seen in the 8 days before"),
+        f"- **Requests:** {sum(statuses.values())} in total, {len(waf)} flagged by the WAF, "
+        f"{len(serious)} serious" + (f", {sign_in} sign-in calls" if sign_in else ""),
+    ]
+    if tools:
+        body.append(f"- **Tool:** {', '.join(tools)}")
+    body += ["", "### Type of attack"]
+    body += [f"- **{k}** ({n}): {KIND_TEXT.get(k, KIND_TEXT['other'])}" for k, n in kinds.most_common()]
+    if paths:
+        body += ["", "Most targeted:"]
+        body += [f"- `{p}` ×{n}" for p, n in paths.most_common(5)]
+    body += ["", "### What stopped it"]
+    body += [f"- {d}" for d in defences]
+    return {"title": title, "body": "\n".join(body), "labels": ["security-report"]}
+
+
+def github(settings_, dry_run):
+    """Files one report as a closed issue; returns its URL."""
+    repo, token = settings_.get("github_repo", ""), settings_.get("github_token", "")
+
+    def call(method, url, data):
+        req = urllib.request.Request(url, data=json.dumps(data).encode(), method=method, headers={
+            "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "myguy-security",
+            "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+
+    def file(report):
+        if dry_run:
+            print(f"GitHub issue: {report['title']}\n{report['body']}", flush=True)
+            return "dry-run"
+        issue = call("POST", f"https://api.github.com/repos/{repo}/issues",
+                     {"title": report["title"], "body": report["body"], "labels": report["labels"]})
+        try:
+            call("PATCH", issue["url"], {"state": "closed", "state_reason": "completed"})
+        except Exception as e:  # noqa: BLE001 - filed; left open is fine
+            print(f"github report: filed but not closed: {e}", flush=True)
+        return issue["html_url"]
+    return file if (dry_run or (repo and token)) else None
+
+
+def github_reports(state, now, file, send):
+    """Files the reports of ended attacks.  One GitHub refuses stays for the
+    next check; after REPORT_DAYS it's dropped and you're told why."""
+    pending, kept, dropped, error = state.get("reports", []), [], 0, ""
+    if not file:
+        if pending:
+            print(f"github report: GitHub isn't configured; {len(pending)} report(s) not filed", flush=True)
+        state["reports"] = []
+        return
+    for report in pending:
+        try:
+            print(f"github report: filed {file(report)}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            error = str(e)
+            print(f"alert: github-report-failed error={error[:120]!r}", flush=True)
+            if now - report["at"] < REPORT_DAYS * DAY:
+                kept.append(report)
+            else:
+                dropped += 1
+    state["reports"] = kept
+    if dropped:
+        send(f"⚠️ <b>GitHub refused {dropped} attack report(s)</b> for {REPORT_DAYS} days: "
+             f"{code(error, 120)}\nThey're dropped. Check the security reports token "
+             "(fine-grained tokens expire) and the repository it may write to.")
 
 
 # --- check: SSH logins ------------------------------------------------------
@@ -713,11 +896,12 @@ def bombing_messages(src, settings_, state, now, send_admin=None):
                else f"\nNext: {code('investigate <email>', 40)} on the monitoring server, then /pause EMAIL in the bot.")]
 
 
-def check(src, settings_, state, now, send, send_admin=None):
+def check(src, settings_, state, now, send, send_admin=None, file_report=None):
     messages = (attack_messages(src, settings_, state, now) + ssh_messages(src, settings_, state, now)
                 + ban_messages(src, settings_, state, now) + bombing_messages(src, settings_, state, now, send_admin))
     for message in messages:
         send(message)
+    github_reports(state, now, file_report, send)
     for log in ("alert_log", "ssh_alert_log"):
         state[log] = [t for t in state.get(log, []) if now - t < HISTORY_DAYS * DAY]
     state["ssh_alerts"] = [a for a in state.get("ssh_alerts", []) if now - a["at"] < HISTORY_DAYS * DAY]
@@ -1596,7 +1780,8 @@ def main(argv=None):
     state = load_state(settings_)
     if args.command == "check":
         admin = settings_["telegram_admin"]
-        check(src, settings_, state, now, send, telegram(settings_, args.dry_run, chat=admin) if admin else None)
+        check(src, settings_, state, now, send, telegram(settings_, args.dry_run, chat=admin) if admin else None,
+              github(settings_, args.dry_run))
         # Only the check saves state: a summary running at the same time
         # would otherwise overwrite what the check just recorded
         if not args.dry_run:

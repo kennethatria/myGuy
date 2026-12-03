@@ -977,6 +977,11 @@
         msg: "TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID secrets are not set: alerts will not reach Telegram."
       when: (telegram_bot_token | default('')) == '' or (telegram_chat_id | default('')) == ''
 
+    - name: Warn when GitHub attack reports are not configured
+      ansible.builtin.debug:
+        msg: "SECURITY_REPORTS_TOKEN / SECURITY_REPORTS_REPO are not set: attacks will not be filed as GitHub issues."
+      when: (security_reports_token | default('')) == '' or (security_reports_repo | default('')) == ''
+
     # --- Blackbox prober ---
 
     - name: Create blackbox config directory
@@ -5399,6 +5404,18 @@
       no_log: true
       become: yes
 
+    # Where ended attacks are filed as issues (no personal data), and a
+    # fine-grained token limited to that repository's issues
+    - name: Write the security checks' GitHub settings
+      ansible.builtin.copy:
+        dest: /etc/myguy-security/github.env
+        mode: "0600"
+        content: |
+          SECURITY_REPORTS_REPO={{ security_reports_repo | default('') }}
+          SECURITY_REPORTS_TOKEN={{ security_reports_token | default('') }}
+      no_log: true
+      become: yes
+
     - name: Write the security checks' systemd units
       ansible.builtin.copy:
         dest: "/etc/systemd/system/{{ item.key }}"
@@ -5417,6 +5434,7 @@
             ExecStart=/usr/local/bin/myguy-security check
             Type=oneshot
             EnvironmentFile=-/etc/myguy-security/telegram.env
+            EnvironmentFile=-/etc/myguy-security/github.env
             # One dynamic user for both units, so they share the state
             DynamicUser=yes
             User=myguy-security
