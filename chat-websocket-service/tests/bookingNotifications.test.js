@@ -33,7 +33,7 @@ const INTERNAL_API_KEY = 'test-internal-api-key';
 // Build a minimal express app for testing the router
 function buildApp() {
   const app = express();
-  app.use(express.json());
+  app.use(require('../src/utils/jsonBody'));
 
   const emitFn = jest.fn();
   const mockIo = { to: jest.fn().mockReturnValue({ emit: emitFn }) };
