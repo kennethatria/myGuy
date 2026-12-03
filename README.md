@@ -608,6 +608,7 @@ Tests run on the pull request; `main` only accepts branches that passed them and
 | **Run ansible**, scope `app` | Re-deploy the current images and frontend (same as the automatic deploy). |
 | **Run ansible**, scope `full` | New servers, or to re-apply provisioning by hand (pushes to `main` that change it already run it). |
 | **Terraform** (`component.infra.tf.deploy.yml`) | Any change under `infra/`. Kept manual so plans are reviewed — instance changes can replace servers. |
+| **Terraform**, action `destroy` | Tear the whole environment down (servers, data, NodeBalancer). Type `destroy dev` to confirm; see `infra/README.md` *Tearing it down*. |
 
 Image tags: CI tags images with the latest GitHub release (or `latest` if none); the deploy writes that tag to the server's `.env` as `IMAGE_TAG`, so the server runs exactly the image whose signature was verified.
 

@@ -44,7 +44,13 @@ terraform apply
 - **Changing `authorized_keys` or the instance image replaces the servers.** Akamai applies keys only at creation. All data on them (including PostgreSQL) is lost; DNS keeps working because it points at the NodeBalancer.
 - **NodeBalancer ↔ nginx are coupled.** The `:443` PROXY protocol setting and nginx's `listen 443 ssl proxy_protocol` must change together, and the `:80` health check must never be redirected — otherwise the NodeBalancer marks the server down and returns 503.
 - **After servers are rebuilt**, run the **Run ansible** workflow with scope `full`, and clear old SSH host keys locally (`ssh-keygen -R <ip>`, `ssh-keygen -R 10.0.0.3`).
-- **Destroy is irreversible.** The scheduled workflow trigger runs `destroy` (see the workflow file) — check before enabling schedules.
+- **Destroy is irreversible.** It deletes both servers (PostgreSQL, store uploads, certificates, monitoring data) and the NodeBalancer, whose IP the DNS of `akalimu.com` and `myguy.work` points at. The scheduled workflow trigger (commented out) runs `destroy` too — check before enabling schedules.
+
+## Tearing it down
+
+Run the **Deploy infrastructure** workflow with action `destroy` and type `destroy dev` in *confirm*; without it the run stops before Terraform. It waits for any running application deploy (same `deploy-dev` lock), prints `terraform plan -destroy` (what it deletes), then destroys. Back up first if the data matters (`pg_dumpall` on the app server, and `store-uploads`).
+
+To bring it back: run it with `apply`, point the domains' DNS at the new NodeBalancer IP (`terraform output nodebalancer_ipv4`), then **Run ansible** with scope `full` (it requests certificates once DNS resolves) and clear old SSH host keys (above).
 
 ## Unused legacy files
 
